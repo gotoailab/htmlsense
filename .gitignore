@@ -31,3 +31,4 @@ go.work
 Thumbs.db
 
 build
+test_html

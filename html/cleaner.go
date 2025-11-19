@@ -18,25 +18,50 @@ type Cleaner struct {
 func NewCleaner() *Cleaner {
 	return &Cleaner{
 		removedTags: map[string]bool{
-			"head":   true,
-			"style":  true,
-			"script": true,
-			"meta":   true,
-			"link":   true,
+			"head":     true,
+			"style":    true,
+			"script":   true,
+			"meta":     true,
+			"link":     true,
 			"noscript": true,
+			"svg":      true, // Remove SVG elements (usually decorative icons, not useful for positioning)
+			"header":   true,
+			"footer":   true,
+			"nav":      true,
+			"aside":    true,
 		},
 		removedAttrs: map[string]map[string]bool{
 			"img": {
 				"src":    true,
 				"srcset": true,
+				// alt is handled specially: remove if empty, keep if has content
+			},
+			// SVG elements are completely removed, no need for attribute rules
+			"time": {
+				"datetime": true, // Remove datetime from time elements
+			},
+			"button": {
+				"type": true, // Remove type from buttons
 			},
 			"*": {
-				"onclick":     true,
-				"onerror":     true,
-				"onload":      true,
-				"style":       true,
-				"class":       false, // Keep class, may be useful for structure recognition
-				"id":          false, // Keep id
+				"onclick":         true,
+				"onerror":         true,
+				"onload":          true,
+				"style":           true,
+				"tabindex":        true,  // Remove tabindex (not useful for positioning)
+				"draggable":       true,  // Remove draggable (not useful for positioning)
+				"dir":             true,  // Remove dir (text direction, not useful for positioning)
+				"lang":            true,  // Remove lang (language, not useful for positioning)
+				"aria-hidden":     true,  // Remove aria-hidden (accessibility, not useful for positioning)
+				"aria-expanded":   true,  // Remove aria-expanded (state, not useful for positioning)
+				"aria-haspopup":   true,  // Remove aria-haspopup (state, not useful for positioning)
+				"aria-labelledby": true,  // Remove aria-labelledby (usually contains many IDs, redundant)
+				"href":            true,  // Remove href (URLs may change, not reliable for positioning)
+				"role":            false, // Keep role, may be useful for structure recognition
+				"aria-label":      false, // Keep aria-label, may contain useful text
+				"class":           false, // Keep class, may be useful for structure recognition
+				"id":              false, // Keep id
+				"data-testid":     false, // Keep data-testid, very useful for positioning
 			},
 		},
 	}
@@ -105,11 +130,18 @@ func (c *Cleaner) filterAttrs(n *html.Node) []html.Attribute {
 	for _, attr := range n.Attr {
 		attrKey := strings.ToLower(attr.Key)
 		shouldRemove := false
-		
+
+		// Special handling for empty alt attribute on img tags
+		if tagName == "img" && attrKey == "alt" && strings.TrimSpace(attr.Val) == "" {
+			shouldRemove = true
+		}
+
 		// Check tag-specific attribute removal rules
-		if tagAttrs, ok := c.removedAttrs[tagName]; ok {
-			if remove, exists := tagAttrs[attrKey]; exists && remove {
-				shouldRemove = true
+		if !shouldRemove {
+			if tagAttrs, ok := c.removedAttrs[tagName]; ok {
+				if remove, exists := tagAttrs[attrKey]; exists && remove {
+					shouldRemove = true
+				}
 			}
 		}
 
@@ -129,4 +161,3 @@ func (c *Cleaner) filterAttrs(n *html.Node) []html.Attribute {
 
 	return filtered
 }
-

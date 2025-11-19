@@ -46,6 +46,18 @@ func NewExtractor(cfg Config) (*Extractor, error) {
 // ExtractSelectors extracts selector mappings from HTML
 // If scopeXPath is provided, extraction will be limited to the DOM subtree matched by that XPath
 func (e *Extractor) ExtractSelectors(ctx context.Context, htmlContent string, scopeXPath ...string) (map[string]string, error) {
+	result, err := e.ExtractSelectorsWithResult(ctx, htmlContent, scopeXPath...)
+	if err != nil {
+		return nil, err
+	}
+	return result.ValidSelectors, nil
+}
+
+// ExtractSelectorsWithResult extracts selector mappings from HTML and returns intermediate results
+// If scopeXPath is provided, extraction will be limited to the DOM subtree matched by that XPath
+func (e *Extractor) ExtractSelectorsWithResult(ctx context.Context, htmlContent string, scopeXPath ...string) (*ExtractionResult, error) {
+	result := &ExtractionResult{}
+
 	// If scopeXPath is provided, extract the DOM subtree first
 	workingHTML := htmlContent
 	if len(scopeXPath) > 0 && scopeXPath[0] != "" {
@@ -61,6 +73,7 @@ func (e *Extractor) ExtractSelectors(ctx context.Context, htmlContent string, sc
 	if err != nil {
 		return nil, fmt.Errorf("failed to simplify HTML: %w", err)
 	}
+	result.SimplifiedHTML = simplifiedHTML
 
 	// Build LLM prompt
 	prompt := e.buildPrompt(simplifiedHTML)
@@ -82,28 +95,83 @@ func (e *Extractor) ExtractSelectors(ctx context.Context, htmlContent string, sc
 	}
 
 	// Parse response
-	content := strings.TrimSpace(getContent(resp.Choices[0].Message.Content))
-	selectors, err := e.parseResponse(content)
+	rawContent := strings.TrimSpace(getContent(resp.Choices[0].Message.Content))
+	selectors, detailURLXPath, pageType, err := e.parseResponse(rawContent)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse LLM response: %w", err)
 	}
+	result.RawSelectors = selectors
+	result.DetailURLXPath = detailURLXPath
+	result.PageType = pageType
 
 	// Validate XPath selectors against the working HTML (scoped or original)
 	validator, err := NewValidator(workingHTML)
 	if err != nil {
 		// If validation fails, return selectors anyway (validation is best-effort)
-		return selectors, nil
+		result.ValidSelectors = selectors
+		return result, nil
 	}
 
 	// Filter out invalid selectors
 	validSelectors := validator.FilterValidSelectors(selectors)
+	result.ValidSelectors = validSelectors
 
 	// If all selectors were invalid, return an error
 	if len(validSelectors) == 0 && len(selectors) > 0 {
 		return nil, fmt.Errorf("all XPath selectors are invalid or do not match any nodes in the HTML")
 	}
 
-	return validSelectors, nil
+	return result, nil
+}
+
+// ExtractData extracts actual data from HTML using extracted selectors
+// First extracts selectors, then extracts data using those selectors
+// Returns []map[string]string where each map represents a row of data
+func (e *Extractor) ExtractData(ctx context.Context, htmlContent string, scopeXPath ...string) ([]map[string]string, error) {
+	result, err := e.ExtractDataWithResult(ctx, htmlContent, scopeXPath...)
+	if err != nil {
+		return nil, err
+	}
+	return result.Data, nil
+}
+
+// ExtractDataWithResult extracts actual data from HTML and returns intermediate results
+// First extracts selectors, then extracts data using those selectors
+func (e *Extractor) ExtractDataWithResult(ctx context.Context, htmlContent string, scopeXPath ...string) (*ExtractionResult, error) {
+	// First extract selectors with intermediate results
+	result, err := e.ExtractSelectorsWithResult(ctx, htmlContent, scopeXPath...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to extract selectors: %w", err)
+	}
+
+	if len(result.ValidSelectors) == 0 {
+		result.Data = []map[string]string{}
+		return result, nil
+	}
+
+	// Get working HTML (scoped or original)
+	workingHTML := htmlContent
+	if len(scopeXPath) > 0 && scopeXPath[0] != "" {
+		scopedHTML, err := e.extractScope(htmlContent, scopeXPath[0])
+		if err != nil {
+			return nil, fmt.Errorf("failed to extract scope from XPath '%s': %w", scopeXPath[0], err)
+		}
+		workingHTML = scopedHTML
+	}
+
+	// Extract data using the selectors
+	dataExtractor, err := NewDataExtractor(workingHTML)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create data extractor: %w", err)
+	}
+
+	data, err := dataExtractor.ExtractData(result.ValidSelectors)
+	if err != nil {
+		return nil, fmt.Errorf("failed to extract data: %w", err)
+	}
+
+	result.Data = data
+	return result, nil
 }
 
 // buildPrompt builds the prompt to send to LLM
@@ -114,60 +182,105 @@ func (e *Extractor) buildPrompt(htmlContent string) string {
 		htmlContent = htmlContent[:maxLength] + "..."
 	}
 
-	return fmt.Sprintf(`You are an HTML structure analysis expert. Your task is to analyze the following HTML code and identify REPEATED STRUCTURES and VALUABLE CONTENT ELEMENTS that are worth extracting for web scraping purposes.
+	return fmt.Sprintf(`You are an HTML structure analysis expert. Your task is to analyze the following HTML code and identify:
+1. The PAGE TYPE (list page or detail page)
+2. REPEATED STRUCTURES and VALUABLE CONTENT ELEMENTS for web scraping
+3. DETAIL URL SELECTORS (if it's a list page)
+
+Page Type Identification:
+- LIST PAGE: Contains multiple repeated items (e.g., article list, product list, post feed, search results). Look for patterns where similar structures appear multiple times.
+- DETAIL PAGE: Contains a single item's full content (e.g., article detail, product detail, single post view). Usually has more complete content and fewer repeated structures.
 
 Key Focus:
-1. Look for REPEATED PATTERNS in the HTML structure - elements that appear multiple times with similar structure (e.g., list items, cards, posts, articles, etc.)
-2. Identify VALUABLE CONTENT ELEMENTS that are meaningful for data extraction - these are typically elements that contain:
+1. First, determine if this is a LIST PAGE or DETAIL PAGE by analyzing the structure
+2. Look for REPEATED PATTERNS in the HTML structure - elements that appear multiple times with similar structure (e.g., list items, cards, posts, articles, etc.)
+3. Identify VALUABLE CONTENT ELEMENTS that are meaningful for data extraction:
    - Text content (titles, descriptions, summaries)
    - Metadata (authors, dates, categories, tags)
    - Structured data (prices, ratings, counts)
    - Navigation elements (links, buttons)
-3. Common element types include: title, content, description, author, date, price, rating, image, link, etc.
-4. Focus on elements that would be useful for scraping - avoid decorative elements, navigation menus, footers, etc.
+4. For LIST PAGES: Identify the XPath selector that can extract detail URLs for each list item (usually a link's href attribute within each repeated item)
+5. Common element types include: title, content, description, author, date, price, rating, image, link, etc.
+6. Focus on elements that would be useful for scraping - avoid decorative elements, navigation menus, footers, etc.
 
 Requirements:
-1. Analyze the HTML structure and identify repeated patterns or valuable content elements
-2. For each identified element, generate an accurate XPath selector that can reliably match it
-3. The XPath should be specific enough to target the element but flexible enough to work with similar structures
-4. Element names should be descriptive (e.g., "title", "content", "author", "date", "price", "image", etc.)
-5. The return format must be a valid JSON object, formatted as: {"element_name": "xpath_selector", ...}
-6. Return only JSON, do not include any other explanatory text
+1. Analyze the HTML structure and determine if it's a "list" or "detail" page
+2. Identify repeated patterns or valuable content elements
+3. For each identified element, generate an accurate XPath selector that can reliably match it
+4. The XPath should be specific enough to target the element but flexible enough to work with similar structures
+5. Element names should be descriptive (e.g., "title", "content", "author", "date", "price", "image", etc.)
+6. For LIST PAGES: Provide a "detail_url" XPath selector that can extract the URL to the detail page for each list item
+7. The return format must be a valid JSON object with the following structure:
+   {
+     "page_type": "list" or "detail",
+     "selectors": {
+       "element_name": "xpath_selector",
+       ...
+     },
+     "detail_url": "xpath_selector"  // Only present if page_type is "list"
+   }
+8. Return only JSON, do not include any other explanatory text
 
-Note: This is NOT limited to any specific website type (like Twitter). Focus on identifying ANY repeated structures and valuable content elements in the provided HTML.
+Note: This is NOT limited to any specific website type. Focus on identifying ANY repeated structures and valuable content elements in the provided HTML.
 
 HTML code:
 `+"```"+`html
 %s
 `+"```"+`
 
-Please return the selector mapping in JSON format:`, htmlContent)
+Please return the analysis result in JSON format:`, htmlContent)
+}
+
+// LLMResponse represents the structured response from LLM
+type LLMResponse struct {
+	PageType  string            `json:"page_type"`
+	Selectors map[string]string `json:"selectors"`
+	DetailURL string            `json:"detail_url,omitempty"` // Optional, only for list pages
 }
 
 // parseResponse parses the LLM response
-func (e *Extractor) parseResponse(content string) (map[string]string, error) {
+func (e *Extractor) parseResponse(content string) (map[string]string, string, PageType, error) {
 	// Try to extract JSON (may contain markdown code blocks)
 	content = strings.TrimSpace(content)
 
 	// Remove possible markdown code block markers
-	if strings.HasPrefix(content, "```json") {
-		content = strings.TrimPrefix(content, "```json")
-		content = strings.TrimSuffix(content, "```")
-		content = strings.TrimSpace(content)
-	} else if strings.HasPrefix(content, "```") {
-		content = strings.TrimPrefix(content, "```")
-		content = strings.TrimSuffix(content, "```")
-		content = strings.TrimSpace(content)
+	cleanedContent := content
+	if strings.HasPrefix(cleanedContent, "```json") {
+		cleanedContent = strings.TrimPrefix(cleanedContent, "```json")
+		cleanedContent = strings.TrimSuffix(cleanedContent, "```")
+		cleanedContent = strings.TrimSpace(cleanedContent)
+	} else if strings.HasPrefix(cleanedContent, "```") {
+		cleanedContent = strings.TrimPrefix(cleanedContent, "```")
+		cleanedContent = strings.TrimSuffix(cleanedContent, "```")
+		cleanedContent = strings.TrimSpace(cleanedContent)
 	}
 
-	// Parse JSON
+	// Try to parse as new format first (with page_type and selectors)
+	var llmResp LLMResponse
+	err := json.Unmarshal([]byte(cleanedContent), &llmResp)
+	if err == nil && llmResp.Selectors != nil {
+		// New format detected
+		pageType := PageTypeDetail
+		if llmResp.PageType == "list" {
+			pageType = PageTypeList
+		} else if llmResp.PageType == "detail" {
+			pageType = PageTypeDetail
+		} else if llmResp.DetailURL != "" {
+			// If detail_url is provided, it's likely a list page
+			pageType = PageTypeList
+		}
+		return llmResp.Selectors, llmResp.DetailURL, pageType, nil
+	}
+
+	// Fallback to old format (plain selectors map) for backward compatibility
 	var selectors map[string]string
-	err := json.Unmarshal([]byte(content), &selectors)
+	err = json.Unmarshal([]byte(cleanedContent), &selectors)
 	if err != nil {
-		return nil, fmt.Errorf("invalid JSON response: %w", err)
+		return nil, "", PageTypeDetail, fmt.Errorf("invalid JSON response: %w", err)
 	}
 
-	return selectors, nil
+	// For old format, default to detail page
+	return selectors, "", PageTypeDetail, nil
 }
 
 // extractScope extracts a DOM subtree from HTML using the given XPath

@@ -12,6 +12,7 @@ htmlsense 是一个 Go 语言库和命令行工具，用于自动从 HTML 文档
 - 🧹 **自动清理**：自动移除 head、style、script 等干扰标签和属性
 - 🎯 **范围提取**：支持通过 scopeXPath 指定提取范围，聚焦特定区域
 - ✅ **自动校验**：自动校验生成的 XPath 选择器有效性，过滤无效选择器
+- 📊 **数据提取**：可选择提取实际数据（表格格式），而不仅仅是选择器
 - 🛠️ **命令行工具**：提供完整的命令行工具，方便集成到脚本和自动化流程中
 - 📦 **易于集成**：可作为 Go 库使用，轻松集成到现有项目中
 - 🔧 **灵活配置**：支持多种 LLM 提供商和模型配置
@@ -83,6 +84,18 @@ htmlsense -html page.html -scope "//div[@class='container']" -api-key YOUR_API_K
 # 输出为文本格式（默认是 JSON）
 htmlsense -html page.html -output text -api-key YOUR_API_KEY
 
+# 提取实际数据（表格格式）
+htmlsense -html page.html -extract-data -api-key YOUR_API_KEY
+
+# 提取数据并指定范围
+htmlsense -html page.html -extract-data -scope "//div[@class='container']" -api-key YOUR_API_KEY
+
+# 保存中间结果到目录
+htmlsense -html page.html -save-intermediate ./output -api-key YOUR_API_KEY
+
+# 提取数据并保存中间结果
+htmlsense -html page.html -extract-data -save-intermediate ./output -api-key YOUR_API_KEY
+
 # 使用环境变量设置 API key（推荐）
 export HTMLSENSE_API_KEY=YOUR_API_KEY
 htmlsense -html page.html
@@ -98,6 +111,8 @@ htmlsense -html page.html -provider openai -model gpt-4 -api-key YOUR_API_KEY
 | `-html` | HTML 文件路径（使用 `-` 表示从标准输入读取） | - | 是 |
 | `-output` | 输出格式：`json` 或 `text` | `json` | 否 |
 | `-scope` | 可选的 XPath，用于限制提取范围 | - | 否 |
+| `-extract-data` | 提取实际数据而不仅仅是选择器 | `false` | 否 |
+| `-save-intermediate` | 保存中间结果的目录（simplified.html, selectors.json, data.json） | - | 否 |
 | `-api-key` | LLM API 密钥 | - | 是* |
 | `-provider` | LLM 提供商（如 `openai`） | `openai` | 否 |
 | `-model` | LLM 模型名称 | `gpt-4` | 否 |
@@ -126,6 +141,63 @@ Extracted selector mappings:
   author: //span[@class='author-name']
   date: //time[@class='publish-date']
 ```
+
+**数据提取输出（使用 `-extract-data` 参数）：**
+
+JSON 格式：
+```json
+[
+  {
+    "title": "文章标题 1",
+    "content": "文章内容 1...",
+    "author": "作者名 1",
+    "date": "2024-01-01"
+  },
+  {
+    "title": "文章标题 2",
+    "content": "文章内容 2...",
+    "author": "作者名 2",
+    "date": "2024-01-02"
+  }
+]
+```
+
+文本格式：
+```
+Extracted data:
+
+Row 1:
+  title: 文章标题 1
+  content: 文章内容 1...
+  author: 作者名 1
+  date: 2024-01-01
+
+Row 2:
+  title: 文章标题 2
+  content: 文章内容 2...
+  author: 作者名 2
+  date: 2024-01-02
+```
+
+**中间结果（使用 `-save-intermediate` 参数）：**
+
+使用 `-save-intermediate` 时，会在指定目录保存以下文件：
+
+- `simplified.html`：清理和简化后的 HTML，用于 LLM 分析
+- `selectors.json`：包含 LLM 返回的原始选择器和验证后的选择器：
+  ```json
+  {
+    "raw_selectors": {
+      "title": "//h1[@class='article-title']",
+      "content": "//div[@class='article-content']//p"
+    },
+    "valid_selectors": {
+      "title": "//h1[@class='article-title']",
+      "content": "//div[@class='article-content']//p"
+    }
+  }
+  ```
+- `data.json`：提取的数据，JSON 格式（仅在使用了 `-extract-data` 时生成）
 
 ### 作为 Go 库使用
 
@@ -184,6 +256,20 @@ func main() {
     // 使用提取的选择器
     for elementName, xpath := range selectors {
         fmt.Printf("%s: %s\n", elementName, xpath)
+    }
+
+    // 方式 3: 提取实际数据（表格格式）
+    data, err := extractor.ExtractData(ctx, htmlContent)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    // data 是 []map[string]string，每个 map 代表一行数据
+    for i, row := range data {
+        fmt.Printf("第 %d 行:\n", i+1)
+        for fieldName, value := range row {
+            fmt.Printf("  %s: %s\n", fieldName, value)
+        }
     }
 }
 ```

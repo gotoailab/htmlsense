@@ -46,71 +46,93 @@ func TestExtractor_parseResponse(t *testing.T) {
 	extractor := &Extractor{}
 
 	tests := []struct {
-		name    string
-		input   string
-		want    map[string]string
-		wantErr bool
+		name         string
+		input        string
+		wantSelectors map[string]string
+		wantDetailURL string
+		wantPageType  PageType
+		wantErr       bool
 	}{
 		{
-			name:    "plain JSON",
-			input:   `{"title": "//h1", "content": "//div[@class='content']"}`,
-			want:    map[string]string{"title": "//h1", "content": "//div[@class='content']"},
-			wantErr: false,
+			name:          "plain JSON (old format)",
+			input:         `{"title": "//h1", "content": "//div[@class='content']"}`,
+			wantSelectors: map[string]string{"title": "//h1", "content": "//div[@class='content']"},
+			wantDetailURL: "",
+			wantPageType:  PageTypeDetail,
+			wantErr:       false,
 		},
 		{
-			name:    "JSON with markdown code block",
-			input:   "```json\n{\"title\": \"//h1\", \"content\": \"//div\"}\n```",
-			want:    map[string]string{"title": "//h1", "content": "//div"},
-			wantErr: false,
+			name:          "new format with list page",
+			input:         `{"page_type": "list", "selectors": {"title": "//h1", "content": "//div"}, "detail_url": "//a[@class='link']/@href"}`,
+			wantSelectors: map[string]string{"title": "//h1", "content": "//div"},
+			wantDetailURL: "//a[@class='link']/@href",
+			wantPageType:  PageTypeList,
+			wantErr:       false,
 		},
 		{
-			name:    "JSON with json code block",
-			input:   "```json\n{\"author\": \"//span[@class='author']\"}\n```",
-			want:    map[string]string{"author": "//span[@class='author']"},
-			wantErr: false,
+			name:          "new format with detail page",
+			input:         `{"page_type": "detail", "selectors": {"title": "//h1", "content": "//div"}}`,
+			wantSelectors: map[string]string{"title": "//h1", "content": "//div"},
+			wantDetailURL: "",
+			wantPageType:  PageTypeDetail,
+			wantErr:       false,
 		},
 		{
-			name:    "JSON with generic code block",
-			input:   "```\n{\"date\": \"//time\"}\n```",
-			want:    map[string]string{"date": "//time"},
-			wantErr: false,
+			name:          "JSON with markdown code block (old format)",
+			input:         "```json\n{\"title\": \"//h1\", \"content\": \"//div\"}\n```",
+			wantSelectors: map[string]string{"title": "//h1", "content": "//div"},
+			wantDetailURL: "",
+			wantPageType:  PageTypeDetail,
+			wantErr:       false,
 		},
 		{
-			name:    "invalid JSON",
-			input:   `{"title": "//h1", invalid}`,
-			want:    nil,
-			wantErr: true,
+			name:          "JSON with markdown code block (new format)",
+			input:         "```json\n{\"page_type\": \"list\", \"selectors\": {\"title\": \"//h1\"}, \"detail_url\": \"//a/@href\"}\n```",
+			wantSelectors: map[string]string{"title": "//h1"},
+			wantDetailURL: "//a/@href",
+			wantPageType:  PageTypeList,
+			wantErr:       false,
 		},
 		{
-			name:    "empty string",
-			input:   "",
-			want:    nil,
-			wantErr: true,
+			name:          "invalid JSON",
+			input:         `{"title": "//h1", invalid}`,
+			wantSelectors: nil,
+			wantDetailURL: "",
+			wantPageType:  PageTypeDetail,
+			wantErr:       true,
 		},
 		{
-			name:    "JSON with whitespace",
-			input:   `  {"title": "//h1"}  `,
-			want:    map[string]string{"title": "//h1"},
-			wantErr: false,
+			name:          "empty string",
+			input:         "",
+			wantSelectors: nil,
+			wantDetailURL: "",
+			wantPageType:  PageTypeDetail,
+			wantErr:       true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := extractor.parseResponse(tt.input)
+			gotSelectors, gotDetailURL, gotPageType, err := extractor.parseResponse(tt.input)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("parseResponse() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			if !tt.wantErr {
-				if len(got) != len(tt.want) {
-					t.Errorf("parseResponse() length = %d, want %d", len(got), len(tt.want))
+				if len(gotSelectors) != len(tt.wantSelectors) {
+					t.Errorf("parseResponse() selectors length = %d, want %d", len(gotSelectors), len(tt.wantSelectors))
 					return
 				}
-				for k, v := range tt.want {
-					if got[k] != v {
-						t.Errorf("parseResponse() [%s] = %v, want %v", k, got[k], v)
+				for k, v := range tt.wantSelectors {
+					if gotSelectors[k] != v {
+						t.Errorf("parseResponse() selectors[%s] = %v, want %v", k, gotSelectors[k], v)
 					}
+				}
+				if gotDetailURL != tt.wantDetailURL {
+					t.Errorf("parseResponse() detailURL = %v, want %v", gotDetailURL, tt.wantDetailURL)
+				}
+				if gotPageType != tt.wantPageType {
+					t.Errorf("parseResponse() pageType = %v, want %v", gotPageType, tt.wantPageType)
 				}
 			}
 		})
@@ -130,8 +152,12 @@ func TestExtractor_buildPrompt(t *testing.T) {
 			htmlContent: `<div><h1>Title</h1><p>Content</p></div>`,
 			wantContains: []string{
 				"HTML structure analysis expert",
+				"PAGE TYPE",
+				"list page",
+				"detail page",
 				"REPEATED STRUCTURES",
 				"VALUABLE CONTENT ELEMENTS",
+				"detail_url",
 				"XPath",
 				"JSON",
 				"Title",
@@ -311,7 +337,7 @@ func TestExtractor_parseResponse_RealWorldExamples(t *testing.T) {
 
 	for _, tt := range realWorldExamples {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := extractor.parseResponse(tt.input)
+			result, _, _, err := extractor.parseResponse(tt.input)
 			if err != nil {
 				t.Fatalf("parseResponse() error = %v", err)
 			}
@@ -350,7 +376,7 @@ func TestExtractor_parseResponse_EdgeCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := extractor.parseResponse(tt.input)
+			_, _, _, err := extractor.parseResponse(tt.input)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("parseResponse() error = %v, wantErr %v", err, tt.wantErr)
 			}

@@ -12,6 +12,7 @@ When developing web scraping programs, we often need to manually identify and wr
 - 🧹 **Auto Cleaning**: Automatically removes interfering tags (head, style, script, etc.) and attributes
 - 🎯 **Scope Extraction**: Supports specifying extraction scope via scopeXPath to focus on specific areas
 - ✅ **Auto Validation**: Automatically validates generated XPath selectors and filters out invalid ones
+- 📊 **Data Extraction**: Optionally extract actual data (table format) in addition to selectors
 - 🛠️ **CLI Tool**: Provides a complete command-line tool for easy integration into scripts and automation workflows
 - 📦 **Easy Integration**: Can be used as a Go library, easily integrated into existing projects
 - 🔧 **Flexible Configuration**: Supports multiple LLM providers and model configurations
@@ -83,6 +84,12 @@ htmlsense -html page.html -scope "//div[@class='container']" -api-key YOUR_API_K
 # Output as text format (default is JSON)
 htmlsense -html page.html -output text -api-key YOUR_API_KEY
 
+# Save intermediate results to directory
+htmlsense -html page.html -save-intermediate ./output -api-key YOUR_API_KEY
+
+# Extract data and save intermediate results
+htmlsense -html page.html -extract-data -save-intermediate ./output -api-key YOUR_API_KEY
+
 # Use environment variable for API key (recommended)
 export HTMLSENSE_API_KEY=YOUR_API_KEY
 htmlsense -html page.html
@@ -98,6 +105,8 @@ htmlsense -html page.html -provider openai -model gpt-4 -api-key YOUR_API_KEY
 | `-html` | HTML file path (use `-` to read from stdin) | - | Yes |
 | `-output` | Output format: `json` or `text` | `json` | No |
 | `-scope` | Optional XPath to limit extraction scope | - | No |
+| `-extract-data` | Extract actual data instead of just selectors | `false` | No |
+| `-save-intermediate` | Directory to save intermediate results (simplified.html, selectors.json, data.json) | - | No |
 | `-api-key` | LLM API key | - | Yes* |
 | `-provider` | LLM provider (e.g., `openai`) | `openai` | No |
 | `-model` | LLM model name | `gpt-4` | No |
@@ -126,6 +135,63 @@ Extracted selector mappings:
   author: //span[@class='author-name']
   date: //time[@class='publish-date']
 ```
+
+**Data Extraction Output (with `-extract-data` flag):**
+
+JSON format:
+```json
+[
+  {
+    "title": "Article Title 1",
+    "content": "Article content 1...",
+    "author": "Author Name 1",
+    "date": "2024-01-01"
+  },
+  {
+    "title": "Article Title 2",
+    "content": "Article content 2...",
+    "author": "Author Name 2",
+    "date": "2024-01-02"
+  }
+]
+```
+
+Text format:
+```
+Extracted data:
+
+Row 1:
+  title: Article Title 1
+  content: Article content 1...
+  author: Author Name 1
+  date: 2024-01-01
+
+Row 2:
+  title: Article Title 2
+  content: Article content 2...
+  author: Author Name 2
+  date: 2024-01-02
+```
+
+**Intermediate Results (with `-save-intermediate` flag):**
+
+When using `-save-intermediate`, the following files are saved to the specified directory:
+
+- `simplified.html`: The cleaned and simplified HTML used for LLM analysis
+- `selectors.json`: Contains both raw selectors from LLM and validated selectors:
+  ```json
+  {
+    "raw_selectors": {
+      "title": "//h1[@class='article-title']",
+      "content": "//div[@class='article-content']//p"
+    },
+    "valid_selectors": {
+      "title": "//h1[@class='article-title']",
+      "content": "//div[@class='article-content']//p"
+    }
+  }
+  ```
+- `data.json`: Extracted data in JSON format (only when `-extract-data` is used)
 
 ### Use as Go Library
 
@@ -184,6 +250,20 @@ func main() {
     // Use extracted selectors
     for elementName, xpath := range selectors {
         fmt.Printf("%s: %s\n", elementName, xpath)
+    }
+
+    // Method 3: Extract actual data (table format)
+    data, err := extractor.ExtractData(ctx, htmlContent)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    // data is []map[string]string, where each map represents a row
+    for i, row := range data {
+        fmt.Printf("Row %d:\n", i+1)
+        for fieldName, value := range row {
+            fmt.Printf("  %s: %s\n", fieldName, value)
+        }
     }
 }
 ```
